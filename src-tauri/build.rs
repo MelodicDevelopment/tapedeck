@@ -43,6 +43,7 @@ fn main() {
             "resolve_youtube_source",
             "resolve_video",
             "search_youtube",
+            "youtube_mix",
             "media_set_metadata",
             "media_set_playback",
             "load_library",

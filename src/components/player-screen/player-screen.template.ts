@@ -1,4 +1,5 @@
 import { html, repeat, unsafeHTML, type TemplateResult } from '@melodicdev/core'
+import type { SearchResult } from '../../api/youtube'
 import { formatTime, thumbnailUrl, type Playlist, type Track } from '../../data/mockPlaylist'
 import { creatorPageUrl, videoPageUrl } from '../../lib/youtubeLinks'
 import { parseVolumeBadge } from '../../lib/trackTitle'
@@ -44,7 +45,7 @@ export function playerScreenTemplate(c: PlayerScreenComponent): TemplateResult {
               (item) => item.id,
               (item, index) => trackRow(c, item, index),
             )}
-            ${hiddenSection(c)}
+            ${hiddenSection(c)} ${suggestionsSection(c)}
           </ol>
         </aside>
 
@@ -196,43 +197,33 @@ function trackRow(c: PlayerScreenComponent, item: Track, index: number): Templat
   const reorderable = Boolean(activeMixtapeId)
   const badge = parseVolumeBadge(item.title)
   const playing = c.playing()
-  const itemClass = `track-item${reorderable && c.dragOverIndex === index ? ' track-item--drag-over' : ''}${
-    c.hoveredIndex === index ? ' track-item--hovered' : ''
+  const dragging = reorderable && c.dragIndex !== null
+  const gap = c.dragGap
+  const lastIndex = c.activePlaylist()?.tracks.length ? c.activePlaylist()!.tracks.length - 1 : -1
+  const itemClass = `track-item${c.hoveredIndex === index ? ' track-item--hovered' : ''}${
+    dragging && c.dragIndex === index ? ' track-item--dragging' : ''
+  }${dragging && gap === index ? ' track-item--drop-before' : ''}${
+    dragging && index === lastIndex && gap === index + 1 ? ' track-item--drop-after' : ''
   }`
   return html`
     <li
       class=${itemClass}
-      ?draggable=${reorderable}
+      data-index=${index}
       @mouseenter=${() => (c.hoveredIndex = index)}
       @mouseleave=${() => {
         if (c.hoveredIndex === index) c.hoveredIndex = null
       }}
-      @dragstart=${(event: DragEvent) => {
-        if (!reorderable) return
-        void event
-        c.dragIndex = index
-      }}
-      @dragover=${(event: DragEvent) => {
-        if (!reorderable) return
-        event.preventDefault()
-        c.dragOverIndex = index
-      }}
-      @dragleave=${() => {
-        if (reorderable && c.dragOverIndex === index) c.dragOverIndex = null
-      }}
-      @drop=${(event: DragEvent) => {
-        if (!reorderable) return
-        event.preventDefault()
-        c.handleDrop(index)
-      }}
-      @dragend=${() => {
-        if (!reorderable) return
-        c.dragIndex = null
-        c.dragOverIndex = null
-      }}
     >
       ${reorderable
-        ? html`<span class="track-item__grip" aria-hidden="true">
+        ? html`<span
+            class="track-item__grip"
+            title="Drag to reorder"
+            @pointerdown=${(event: PointerEvent) => c.startDrag(event, index)}
+            @pointermove=${(event: PointerEvent) => c.moveDrag(event)}
+            @pointerup=${(event: PointerEvent) => c.endDrag(event, true)}
+            @pointercancel=${(event: PointerEvent) => c.endDrag(event, false)}
+            @lostpointercapture=${(event: PointerEvent) => c.endDrag(event, false)}
+          >
             ${unsafeHTML(icon('gripVertical'))}
           </span>`
         : html``}
@@ -272,18 +263,17 @@ function trackRow(c: PlayerScreenComponent, item: Track, index: number): Templat
         <time>${formatTime(item.duration)}</time>
       </button>
       ${activeMixtapeId
-        ? !isUnavailable
-          ? html`
-              <button
-                class="track-item__action"
-                @click=${() => c.removeFromMixtape(item)}
-                aria-label=${`Remove ${item.title} from this mixtape`}
-                title="Remove from mixtape"
-              >
-                ${unsafeHTML(icon('x'))}
-              </button>
-            `
-          : html``
+        ? // Removable even when unavailable: those are the ones worth clearing out.
+          html`
+            <button
+              class="track-item__action"
+              @click=${() => c.removeFromMixtape(item)}
+              aria-label=${`Remove ${item.title} from this mixtape`}
+              title="Remove from mixtape"
+            >
+              ${unsafeHTML(icon('x'))}
+            </button>
+          `
         : html`
             ${!isUnavailable
               ? html`
@@ -358,6 +348,91 @@ function hiddenSection(c: PlayerScreenComponent): TemplateResult {
             </ul>
           `
         : html``}
+    </li>
+  `
+}
+
+/** "Suggest similar songs" under a mixtape's queue: YouTube Mix picks the
+ *  user can preview, add, or pass on, and a button for another batch. */
+function suggestionsSection(c: PlayerScreenComponent): TemplateResult {
+  if (!c.playingMixtapeId()) return html``
+  const showing = c.showingSuggestions()
+  const status = showing ? c.suggestionsStatus() : 'idle'
+  const items = showing ? c.suggestions() : []
+  const loading = status === 'loading'
+  const started = showing && (items.length > 0 || status !== 'idle')
+  const buttonLabel = started ? 'Get more suggestions' : 'Suggest similar songs'
+  return html`
+    <li class="suggestions">
+      ${started
+        ? html`<p class="suggestions__heading">${unsafeHTML(icon('sparkles'))} Suggested for this mixtape</p>`
+        : html``}
+      ${items.length > 0
+        ? html`
+            <ul class="suggestions__list" aria-label="Suggested videos">
+              ${items.map((item) => suggestionRow(c, item))}
+            </ul>
+          `
+        : html``}
+      ${status === 'error'
+        ? html`<p class="suggestions__note suggestions__note--error" role="alert">
+            ${unsafeHTML(icon('alertCircle'))} ${c.suggestionsError()}
+          </p>`
+        : html``}
+      ${status === 'exhausted'
+        ? html`<p class="suggestions__note">No new suggestions right now. Add a few more songs and try again.</p>`
+        : html``}
+      ${c.suggestionAddError
+        ? html`<p class="suggestions__note suggestions__note--error" role="alert">
+            ${unsafeHTML(icon('alertCircle'))} ${c.suggestionAddError}
+          </p>`
+        : html``}
+      <button type="button" class="suggestions__more" @click=${() => c.suggest()} ?disabled=${loading}>
+        ${loading
+          ? unsafeHTML(icon('loaderCircle', { class: 'spin' }))
+          : unsafeHTML(icon(started ? 'refreshCw' : 'sparkles'))}
+        <span>${loading ? 'Finding songs…' : buttonLabel}</span>
+      </button>
+    </li>
+  `
+}
+
+function suggestionRow(c: PlayerScreenComponent, item: SearchResult): TemplateResult {
+  const adding = c.addingSuggestionIds.has(item.id)
+  return html`
+    <li class="track-item track-item--suggestion">
+      <button
+        class="track-row"
+        @click=${() => c.previewSuggestion(item)}
+        aria-label=${`Preview ${item.title}`}
+        title="Preview"
+      >
+        <span class="track-row__thumb">
+          <img src=${thumbnailUrl(item.id)} alt="" loading="lazy" />
+        </span>
+        <span class="track-row__copy">
+          <strong>${item.title}</strong>
+          <span>${item.channel}</span>
+        </span>
+        <time>${formatTime(item.duration)}</time>
+      </button>
+      <button
+        class="track-item__action"
+        @click=${() => c.addSuggestion(item)}
+        ?disabled=${adding}
+        aria-label=${`Add ${item.title} to this mixtape`}
+        title="Add to mixtape"
+      >
+        ${unsafeHTML(adding ? icon('loaderCircle', { class: 'spin' }) : icon('plus'))}
+      </button>
+      <button
+        class="track-item__action"
+        @click=${() => c.dismissSuggestion(item)}
+        aria-label=${`Skip ${item.title}`}
+        title="Not this one"
+      >
+        ${unsafeHTML(icon('x'))}
+      </button>
     </li>
   `
 }

@@ -10,29 +10,9 @@ import {
   volume,
 } from '../../store/player'
 import { setFullscreenVideo } from '../../ui/fullscreen'
+import { loadIframeApi } from '../../ui/youtubeIframeApi'
 import { youTubePlayerTemplate } from './youtube-player.template'
 import { youTubePlayerStyles } from './youtube-player.styles'
-
-let apiPromise: Promise<void> | null = null
-
-/** Loads the YouTube IFrame API once, resolving when `window.YT.Player` exists. */
-function loadIframeApi(): Promise<void> {
-  if (window.YT?.Player) return Promise.resolve()
-  apiPromise ??= new Promise((resolve) => {
-    const previousReady = window.onYouTubeIframeAPIReady
-    window.onYouTubeIframeAPIReady = () => {
-      previousReady?.()
-      resolve()
-    }
-    if (!document.querySelector('script[data-tapedeck-youtube-api]')) {
-      const script = document.createElement('script')
-      script.src = 'https://www.youtube.com/iframe_api'
-      script.dataset.tapedeckYoutubeApi = 'true'
-      document.head.appendChild(script)
-    }
-  })
-  return apiPromise
-}
 
 /**
  * td-youtube-player — wraps the YouTube IFrame API player. The player is

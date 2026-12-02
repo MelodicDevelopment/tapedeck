@@ -6,7 +6,14 @@ import { onMediaControl, updateMediaMetadata, updateMediaPlayback } from '../api
 import { syncLibrary } from '../api/sync'
 import { restartToUpdate as installStagedUpdate, stageUpdate } from '../api/updates'
 import { openExternal } from '../api/shell'
-import { resolveVideo, resolveYouTubeSource, searchYouTube, TapedeckApiError, type SearchResult } from '../api/youtube'
+import {
+  resolveVideo,
+  resolveYouTubeSource,
+  searchYouTube,
+  TapedeckApiError,
+  youtubeMix,
+  type SearchResult,
+} from '../api/youtube'
 import { thumbnailUrl, type Playlist, type Track } from '../data/mockPlaylist'
 import {
   addMixtapeTracks,
@@ -27,6 +34,8 @@ import {
   type Library,
   type PlaybackTarget,
 } from '../lib/library'
+import { pickSeeds, pickSuggestions, SEEDS_PER_ROUND, SUGGESTION_BATCH } from '../lib/suggestions'
+import { checkEmbeddable } from '../ui/embedCheck'
 import { extractYouTubeVideoId, looksLikeUrl, validateYouTubeSource, videoWatchUrl } from '../lib/validation'
 import { classifyYouTubeLink } from '../lib/youtubeLinks'
 import { toggleVideoFullscreen, wireWindowFullscreen } from '../ui/fullscreen'
@@ -50,6 +59,10 @@ import {
   syncDevices,
   syncError,
   stagedUpdate,
+  suggestions,
+  suggestionsError,
+  suggestionsMixtapeId,
+  suggestionsStatus,
   syncStatus,
   updateDismissed,
   url,
@@ -567,6 +580,154 @@ export async function addVideoToMixtape(mixtapeId: string, videoUrl: string): Pr
   return track
 }
 
+/**
+ * Session memory for suggestions: which songs have been offered (so "Get
+ * more" never repeats one the user just passed on), which mixtape songs have
+ * seeded a Mix, and the Mix results not yet shown. Deliberately not saved —
+ * it resets on restart or when suggesting for a different mixtape.
+ */
+type SuggestionSession = {
+  mixtapeId: string
+  shownIds: Set<string>
+  usedSeedIds: Set<string>
+  pools: SearchResult[][]
+  request: number
+}
+let suggestionSession: SuggestionSession | null = null
+/** Mix fetches per press, so a mixtape whose suggestions are mostly blocked can't keep fetching. */
+const MAX_SEED_ROUNDS = 3
+
+/**
+ * Shows the next batch of songs similar to the playing mixtape. Anything on
+ * screen that wasn't added counts as passed on and won't come back this
+ * session. Draws from Mixes already fetched first, then fetches Mixes for a
+ * few more of the mixtape's songs if that isn't enough.
+ */
+export async function loadSuggestions(): Promise<void> {
+  const mixtapeId = playingMixtapeId()
+  if (!mixtapeId) return
+  if (suggestionSession?.mixtapeId !== mixtapeId) {
+    suggestionSession = { mixtapeId, shownIds: new Set(), usedSeedIds: new Set(), pools: [], request: 0 }
+    suggestions.set([])
+  }
+  const session = suggestionSession
+  const request = ++session.request
+  for (const shown of suggestions()) session.shownIds.add(shown.id)
+  suggestionsMixtapeId.set(mixtapeId)
+  suggestionsError.set('')
+  suggestionsStatus.set('loading')
+
+  // Shown suggestions arrive one by one as they pass the playability check.
+  suggestions.set([])
+  const isCurrent = () => session === suggestionSession && request === session.request
+  const accepted: SearchResult[] = []
+  let lastError: unknown = null
+  let seedRounds = 0
+  while (accepted.length < SUGGESTION_BATCH) {
+    const candidates = nextCandidates(session, SUGGESTION_BATCH - accepted.length, accepted)
+    if (candidates.length === 0) {
+      if (seedRounds >= MAX_SEED_ROUNDS) break
+      seedRounds += 1
+      const fetched = await fetchMoreMixes(session)
+      if (!isCurrent()) return
+      if (fetched.error) lastError = fetched.error
+      if (!fetched.fetchedAny && !fetched.error) break
+      continue
+    }
+    // Only offer videos that really play here: some owners block playback
+    // outside youtube.com in ways only the embedded player itself reveals.
+    // Hold this round's slots so a fast pass can't take a slow one's place.
+    accepted.push(...candidates)
+    await Promise.all(
+      candidates.map(async (candidate) => {
+        const playable = await checkEmbeddable(candidate.id)
+        if (!isCurrent()) return
+        if (playable) {
+          suggestions.set([...suggestions(), candidate])
+        } else {
+          session.shownIds.add(candidate.id)
+          accepted.splice(accepted.indexOf(candidate), 1)
+        }
+      }),
+    )
+    if (!isCurrent()) return
+  }
+
+  if (accepted.length > 0) {
+    suggestionsStatus.set('idle')
+    void prefetchSuggestions(session, request)
+  } else if (lastError) {
+    suggestionsStatus.set('error')
+    suggestionsError.set(
+      lastError instanceof TapedeckApiError ? lastError.message : 'Tapedeck could not load suggestions.',
+    )
+  } else {
+    suggestionsStatus.set('exhausted')
+  }
+}
+
+function suggestionTracks(session: SuggestionSession): Track[] {
+  return library().mixtapes.find((entry) => entry.id === session.mixtapeId)?.tracks ?? []
+}
+
+function nextCandidates(session: SuggestionSession, limit: number, accepted: SearchResult[]): SearchResult[] {
+  return pickSuggestions(session.pools, suggestionTracks(session), session.shownIds, limit, accepted)
+}
+
+/** Fetches YouTube Mixes for a few more of the mixtape's songs into the pool. */
+async function fetchMoreMixes(session: SuggestionSession): Promise<{ fetchedAny: boolean; error: unknown }> {
+  const seeds = pickSeeds(suggestionTracks(session), session.usedSeedIds, SEEDS_PER_ROUND)
+  if (seeds.length === 0) return { fetchedAny: false, error: null }
+  for (const seed of seeds) session.usedSeedIds.add(seed.id)
+  const results = await Promise.allSettled(seeds.map((seed) => youtubeMix(seed.id)))
+  let error: unknown = null
+  for (const outcome of results) {
+    if (outcome.status === 'fulfilled') session.pools.push(outcome.value)
+    else error = outcome.reason
+  }
+  return { fetchedAny: results.some((outcome) => outcome.status === 'fulfilled'), error }
+}
+
+/**
+ * Gets the next "Get more" ready while the user looks at this batch: picks
+ * what it would offer (as if this batch were passed on) and checks those
+ * videos now, so the press finds their answers already cached.
+ */
+async function prefetchSuggestions(session: SuggestionSession, request: number): Promise<void> {
+  const isCurrent = () => session === suggestionSession && request === session.request
+  const exclude = new Set([...session.shownIds, ...suggestions().map((entry) => entry.id)])
+  const pick = () => pickSuggestions(session.pools, suggestionTracks(session), exclude, SUGGESTION_BATCH)
+  let candidates = pick()
+  if (candidates.length < SUGGESTION_BATCH) {
+    try {
+      await fetchMoreMixes(session)
+    } catch {
+      // Best effort; the real press will try again.
+    }
+    if (!isCurrent()) return
+    candidates = pick()
+  }
+  for (const candidate of candidates) {
+    if (!isCurrent()) return
+    await checkEmbeddable(candidate.id)
+  }
+}
+
+/** Passes on one suggestion: it leaves the list and won't be offered again this session. */
+export function dismissSuggestion(videoId: string): void {
+  suggestionSession?.shownIds.add(videoId)
+  suggestions.set(suggestions().filter((entry) => entry.id !== videoId))
+}
+
+/** Adds a suggestion to the playing mixtape (resolved first, like a pasted link). */
+export async function addSuggestion(result: SearchResult): Promise<void> {
+  const mixtapeId = playingMixtapeId()
+  if (!mixtapeId) return
+  await addVideoToMixtape(mixtapeId, videoWatchUrl(result.id))
+  suggestionSession?.shownIds.add(result.id)
+  suggestions.set(suggestions().filter((entry) => entry.id !== result.id))
+}
+
 export function removeSavedSource(sourceUrl: string): void {
   commitLibrary(removeSource(library(), sourceUrl))
 }
@@ -853,6 +1014,7 @@ export function resetActionState(): void {
   suppressSyncTrigger = false
   syncing = false
   syncQueued = false
+  suggestionSession = null
 }
 
 // Re-exported so components have one import site for playlist context.

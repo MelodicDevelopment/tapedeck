@@ -111,6 +111,7 @@ pub fn run() {
             youtube::resolve_youtube_source,
             youtube::resolve_video,
             youtube::search_youtube,
+            youtube::youtube_mix,
             media::media_set_metadata,
             media::media_set_playback,
             library::load_library,

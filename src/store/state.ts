@@ -42,6 +42,14 @@ export const searchStatus = signal<SearchStatus>('idle')
 export const searchError = signal('')
 export const searchActive = computed(() => searchResults() !== null || searchStatus() === 'loading')
 
+/** "Suggest similar songs" for a mixtape, drawn from YouTube Mixes of its
+ *  songs. Lives only for this session — nothing here is saved. */
+export type SuggestionsStatus = 'idle' | 'loading' | 'error' | 'exhausted'
+export const suggestionsMixtapeId = signal<string | null>(null)
+export const suggestions = signal<SearchResult[]>([])
+export const suggestionsStatus = signal<SuggestionsStatus>('idle')
+export const suggestionsError = signal('')
+
 /** Set once a newer release has been downloaded and is ready to install. */
 export const stagedUpdate = signal<StagedUpdate | null>(null)
 export const updateDismissed = signal(false)

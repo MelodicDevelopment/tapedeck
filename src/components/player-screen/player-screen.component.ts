@@ -1,11 +1,16 @@
 import { MelodicComponent } from '@melodicdev/core'
+import type { SearchResult } from '../../api/youtube'
 import type { Playlist, Track } from '../../data/mockPlaylist'
 import { extractYouTubeVideoId } from '../../lib/validation'
 import {
+  addSuggestion,
   addVideoToMixtape,
   changeSource,
   convertSourceToMixtape,
+  dismissSuggestion,
   hideSourceTrack,
+  loadSuggestions,
+  previewSearchResult,
   reorderMixtapeTrack,
   searchVideos,
   toggleMixtapeTrack,
@@ -26,7 +31,18 @@ import {
   track,
   unavailable,
 } from '../../store/player'
-import { activePlaylist, activeSource, authAction, authStatus, hiddenTracks, playingMixtapeId } from '../../store/state'
+import {
+  activePlaylist,
+  activeSource,
+  authAction,
+  authStatus,
+  hiddenTracks,
+  playingMixtapeId,
+  suggestions,
+  suggestionsError,
+  suggestionsMixtapeId,
+  suggestionsStatus,
+} from '../../store/state'
 import { playerScreenTemplate } from './player-screen.template'
 import { playerScreenStyles } from './player-screen.styles'
 
@@ -59,6 +75,14 @@ export class PlayerScreenComponent {
   public track = track
   public unavailable = unavailable
   public hiddenTracks = hiddenTracks
+  public suggestions = suggestions
+  public suggestionsStatus = suggestionsStatus
+  public suggestionsError = suggestionsError
+  public suggestionsMixtapeId = suggestionsMixtapeId
+
+  /** Suggestions being added right now (resolving on YouTube), and the last add failure. */
+  public addingSuggestionIds = new Set<string>()
+  public suggestionAddError = ''
 
   /** Whether the "Hidden" section at the bottom of the queue is expanded. */
   public showHidden = false
@@ -74,8 +98,10 @@ export class PlayerScreenComponent {
   // row you scrolled away from) stuck showing its hover-only action button.
   // Tracking hover in JS and clearing it explicitly on scroll fixes that.
   public hoveredIndex: number | null = null
+  /** Row being dragged to reorder, and the gap it would drop into
+   *  (0 = above the first row, tracks.length = below the last). */
   public dragIndex: number | null = null
-  public dragOverIndex: number | null = null
+  public dragGap: number | null = null
 
   private _lastScrolledIndex = -1
   private _lastScrolledPlaylist: unknown = null
@@ -207,6 +233,40 @@ export class PlayerScreenComponent {
     return !this.playingMixtapeId() && !this.activeSource()
   }
 
+  /** Whether the suggestions on screen belong to the playing mixtape. */
+  public showingSuggestions(): boolean {
+    const mixtapeId = this.playingMixtapeId()
+    return Boolean(mixtapeId) && this.suggestionsMixtapeId() === mixtapeId
+  }
+
+  public suggest(): void {
+    this.suggestionAddError = ''
+    void loadSuggestions()
+  }
+
+  public previewSuggestion(result: SearchResult): void {
+    previewSearchResult(result)
+  }
+
+  public dismissSuggestion(result: SearchResult): void {
+    dismissSuggestion(result.id)
+  }
+
+  public addSuggestion(result: SearchResult): void {
+    if (this.addingSuggestionIds.has(result.id)) return
+    this.addingSuggestionIds = new Set(this.addingSuggestionIds).add(result.id)
+    this.suggestionAddError = ''
+    addSuggestion(result)
+      .catch((caught: unknown) => {
+        this.suggestionAddError = caught instanceof Error ? caught.message : 'Tapedeck could not add that video.'
+      })
+      .finally(() => {
+        const next = new Set(this.addingSuggestionIds)
+        next.delete(result.id)
+        this.addingSuggestionIds = next
+      })
+  }
+
   public toggleHidden(): void {
     this.showHidden = !this.showHidden
   }
@@ -215,13 +275,58 @@ export class PlayerScreenComponent {
     this.hoveredIndex = null
   }
 
-  public handleDrop(index: number): void {
-    const mixtapeId = this.playingMixtapeId()
-    if (mixtapeId && this.dragIndex !== null && this.dragIndex !== index) {
-      reorderMixtapeTrack(mixtapeId, this.dragIndex, index)
+  // Reordering uses pointer events on the grip rather than HTML5 drag and
+  // drop: native DnD in WKWebView/WebView2 only starts from some elements
+  // (never the row's <button>), only drops onto exact targets, and fights
+  // Tauri's own file-drop handling. Pointer capture keeps every move and the
+  // release coming to the grip wherever the cursor goes.
+
+  /** Starts a reorder drag from a row's grip. */
+  public startDrag(event: PointerEvent, index: number): void {
+    if (!this.playingMixtapeId() || event.button !== 0) return
+    event.preventDefault()
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+    this.dragIndex = index
+    this.dragGap = index
+  }
+
+  /** Tracks which gap between rows the dragged song would land in, and
+   *  scrolls the queue when the pointer nears its top or bottom edge. */
+  public moveDrag(event: PointerEvent): void {
+    if (this.dragIndex === null) return
+    const list = this.elementRef.shadowRoot?.querySelector<HTMLOListElement>('.track-list')
+    if (!list) return
+    const listRect = list.getBoundingClientRect()
+    const edge = 36
+    if (event.clientY < listRect.top + edge) list.scrollTop -= 12
+    else if (event.clientY > listRect.bottom - edge) list.scrollTop += 12
+
+    const rows = list.querySelectorAll<HTMLElement>(':scope > li[data-index]')
+    let gap = rows.length
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect()
+      if (event.clientY < rect.top + rect.height / 2) {
+        gap = Number(row.dataset.index)
+        break
+      }
     }
+    if (gap !== this.dragGap) this.dragGap = gap
+  }
+
+  /** Finishes the drag: moves the song into the chosen gap on release. */
+  public endDrag(event: PointerEvent, commit: boolean): void {
+    if (this.dragIndex === null) return
+    const target = event.currentTarget as HTMLElement | null
+    if (target?.hasPointerCapture?.(event.pointerId)) target.releasePointerCapture(event.pointerId)
+    const from = this.dragIndex
+    const gap = this.dragGap
     this.dragIndex = null
-    this.dragOverIndex = null
+    this.dragGap = null
+    const mixtapeId = this.playingMixtapeId()
+    if (!commit || !mixtapeId || gap === null) return
+    // Removing the song first shifts every later gap up by one.
+    const to = gap > from ? gap - 1 : gap
+    if (to !== from) reorderMixtapeTrack(mixtapeId, from, to)
   }
 }
 

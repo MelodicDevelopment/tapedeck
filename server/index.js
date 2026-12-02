@@ -3,7 +3,7 @@ import express from 'express'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { resolveYouTubeUrl, searchYouTube, YouTubeResolverError } from './youtube.js'
+import { resolveYouTubeUrl, searchYouTube, youtubeMix, YouTubeResolverError } from './youtube.js'
 
 const app = express()
 const port = Number(process.env.PORT) || 8787
@@ -89,6 +89,28 @@ app.get('/api/youtube/search', async (request, response) => {
       error: {
         code: known ? error.code : 'INTERNAL_ERROR',
         message: known ? error.message : 'Tapedeck could not search YouTube.',
+      },
+    })
+  }
+})
+
+app.get('/api/youtube/mix', async (request, response) => {
+  try {
+    const videoId = String(request.query.v ?? '').trim()
+    const cacheKey = `mix:${videoId}`
+    const cached = cache.get(cacheKey)
+    if (cached && Date.now() - cached.createdAt < cacheTtl) return response.json(cached.value)
+
+    const value = { results: await youtubeMix(videoId, { apiKey: process.env.YOUTUBE_API_KEY }) }
+    cache.set(cacheKey, { createdAt: Date.now(), value })
+    if (cache.size > 100) cache.delete(cache.keys().next().value)
+    response.json(value)
+  } catch (error) {
+    const known = error instanceof YouTubeResolverError
+    response.status(known ? error.status : 500).json({
+      error: {
+        code: known ? error.code : 'INTERNAL_ERROR',
+        message: known ? error.message : 'Tapedeck could not load suggestions.',
       },
     })
   }

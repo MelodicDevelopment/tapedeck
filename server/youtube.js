@@ -3,6 +3,9 @@ const DEFAULT_MAX_TRACKS = 150
 // InnerTube is the JSON API youtube.com's own web client uses: no API key,
 // no quota (the Data API's search.list costs 100 units per call).
 const INNERTUBE_SEARCH = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false'
+// The watch page's "up next" data; with playlistId RD<videoId> it lists that
+// video's auto-generated Mix (YouTube's own radio of similar songs).
+const INNERTUBE_NEXT = 'https://www.youtube.com/youtubei/v1/next?prettyPrint=false'
 const INNERTUBE_CLIENT_VERSION = '2.20240701.00.00'
 const INNERTUBE_VIDEO_FILTER = 'EgIQAQ%3D%3D' // SearchFilter.type = video
 const WEB_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
@@ -304,4 +307,70 @@ export async function searchYouTube(query, options = {}) {
   const payload = await response.json().catch(() => null)
   if (!payload) throw new YouTubeResolverError('YouTube returned an unreadable search response.', 502, 'YOUTUBE_RESPONSE_ERROR')
   return parseSearchResults(payload)
+}
+
+/** Pulls the Mix queue out of an InnerTube `next` payload. */
+export function parseMixResults(payload) {
+  const items = payload?.contents?.twoColumnWatchNextResults?.playlist?.playlist?.contents
+  if (!Array.isArray(items)) return []
+  const results = []
+  for (const item of items) {
+    const video = item?.playlistPanelVideoRenderer
+    const id = video?.videoId
+    const title = video?.title?.simpleText
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id ?? '') || !title) continue
+    const owner = video.shortBylineText?.runs?.[0]
+    const channelId = owner?.navigationEndpoint?.browseEndpoint?.browseId
+    results.push({
+      id,
+      title,
+      channel: owner?.text || 'YouTube',
+      ...(channelId ? { channelId } : {}),
+      duration: parseClockDuration(video.lengthText?.simpleText),
+      thumbnail: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`,
+    })
+  }
+  return results
+}
+
+/** YouTube's auto-generated Mix ("radio") for a video, via InnerTube. */
+export async function youtubeMix(videoId, options = {}) {
+  const id = String(videoId ?? '').trim()
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) throw new YouTubeResolverError("That isn't a YouTube video id.", 400, 'INVALID_VIDEO_ID')
+  const fetchImpl = options.fetchImpl ?? fetch
+  let response
+  try {
+    response = await fetchImpl(INNERTUBE_NEXT, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'user-agent': WEB_USER_AGENT,
+        'x-youtube-client-name': '1',
+        'x-youtube-client-version': INNERTUBE_CLIENT_VERSION,
+      },
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB', clientVersion: INNERTUBE_CLIENT_VERSION, hl: 'en', gl: 'US' } },
+        videoId: id,
+        playlistId: `RD${id}`,
+      }),
+    })
+  } catch {
+    throw new YouTubeResolverError('YouTube could not be reached. Check your connection and try again.', 502, 'YOUTUBE_UNREACHABLE')
+  }
+  if (!response.ok) throw new YouTubeResolverError(`YouTube suggestions failed (HTTP ${response.status}).`, 502, 'YOUTUBE_MIX_FAILED')
+  const payload = await response.json().catch(() => null)
+  if (!payload) throw new YouTubeResolverError('YouTube returned an unreadable suggestions response.', 502, 'YOUTUBE_RESPONSE_ERROR')
+  const results = parseMixResults(payload)
+  // Drop videos their owners keep off other sites; they can't play here.
+  // Best effort: without a key or on failure, return the unchecked list.
+  if (!options.apiKey || results.length === 0) return results
+  try {
+    const details = await loadVideoDetails(results.map((result) => result.id), options.apiKey, fetchImpl)
+    return results.filter((result) => {
+      const status = details.get(result.id)?.status
+      return status && status.embeddable !== false && status.privacyStatus === 'public'
+    })
+  } catch {
+    return results
+  }
 }

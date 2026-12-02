@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   parseIsoDuration,
+  parseMixResults,
   parseSearchResults,
   parseYouTubeSource,
   resolveYouTubeUrl,
@@ -99,5 +100,24 @@ describe('parseSearchResults', () => {
       { id: 'live0000001', title: 'Live now', channel: 'YouTube', duration: 0, thumbnail: 'https://i.ytimg.com/vi/live0000001/mqdefault.jpg' },
     ])
     expect(parseSearchResults({})).toEqual([])
+  })
+})
+
+describe('parseMixResults', () => {
+  it('extracts the Mix queue from an InnerTube next payload', () => {
+    const payload = { contents: { twoColumnWatchNextResults: { playlist: { playlist: { contents: [
+      { playlistPanelVideoRenderer: {
+        videoId: 'GCdwKhTtNNw',
+        title: { simpleText: 'The Neighbourhood - Sweater Weather' },
+        shortBylineText: { runs: [{ text: 'The Neighbourhood', navigationEndpoint: { browseEndpoint: { browseId: 'UCabc' } } }] },
+        lengthText: { simpleText: '4:13' },
+      } },
+      { automixPreviewVideoRenderer: {} },
+      { playlistPanelVideoRenderer: { videoId: 'bad', title: { simpleText: 'Nope' } } },
+    ] } } } } }
+    expect(parseMixResults(payload)).toEqual([
+      { id: 'GCdwKhTtNNw', title: 'The Neighbourhood - Sweater Weather', channel: 'The Neighbourhood', channelId: 'UCabc', duration: 253, thumbnail: 'https://i.ytimg.com/vi/GCdwKhTtNNw/mqdefault.jpg' },
+    ])
+    expect(parseMixResults({})).toEqual([])
   })
 })

@@ -14,6 +14,9 @@ const API_ROOT: &str = "https://www.googleapis.com/youtube/v3";
 /// API key and has no quota, which the Data API's `search.list` (100 units
 /// per call against a 10k/day budget shared by every install) cannot offer.
 const INNERTUBE_SEARCH: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
+/// The watch page's "up next" data; asked for a video's auto-generated Mix
+/// playlist (`RD` + video id), it lists YouTube's own radio for that song.
+const INNERTUBE_NEXT: &str = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
 const INNERTUBE_CLIENT_VERSION: &str = "2.20240701.00.00";
 /// `SearchFilter.type = video` — keeps channels, playlists, and shelves out.
 const INNERTUBE_VIDEO_FILTER: &str = "EgIQAQ%3D%3D";
@@ -783,6 +786,134 @@ pub async fn search_youtube(
     Ok(parse_search_results(&payload))
 }
 
+/// Lists YouTube's auto-generated Mix ("radio") for a video: about 25 songs
+/// YouTube considers similar, the seed itself usually first. Like search, it
+/// goes through InnerTube, so it costs no Data API quota.
+#[tauri::command]
+pub async fn youtube_mix(
+    video_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SearchResult>, CommandError> {
+    let video_id = video_id.trim();
+    if !is_video_id(video_id) {
+        return Err(CommandError::new(
+            "INVALID_VIDEO_ID",
+            "That isn't a YouTube video id.",
+        ));
+    }
+    let body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": INNERTUBE_CLIENT_VERSION,
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+        "videoId": video_id,
+        "playlistId": format!("RD{video_id}"),
+    });
+    let response = send_with_retry(
+        state
+            .client
+            .post(INNERTUBE_NEXT)
+            .header("User-Agent", WEB_USER_AGENT)
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", INNERTUBE_CLIENT_VERSION)
+            .json(&body),
+    )
+    .await
+    .map_err(|error| {
+        CommandError::new(
+            "YOUTUBE_UNREACHABLE",
+            format!(
+                "YouTube could not be reached ({}). Check your connection and try again.",
+                transport_detail(&error)
+            ),
+        )
+    })?;
+    if !response.status().is_success() {
+        return Err(CommandError::new(
+            "YOUTUBE_MIX_FAILED",
+            format!(
+                "YouTube suggestions failed (HTTP {}).",
+                response.status().as_u16()
+            ),
+        ));
+    }
+    let payload = response.json::<Value>().await.map_err(|_| {
+        CommandError::new(
+            "YOUTUBE_RESPONSE_ERROR",
+            "YouTube returned an unreadable suggestions response.",
+        )
+    })?;
+    let mut results = parse_mix_results(&payload);
+    // A Mix doesn't say which videos their owners keep off other sites
+    // (common for label uploads), and those can't play in Tapedeck. One
+    // videos.list call (1 quota unit) filters them out. Best effort: without
+    // a key or on failure, the unchecked list still beats no suggestions.
+    if let Some(api_key) = youtube_api_key() {
+        let ids: Vec<String> = results.iter().map(|result| result.id.clone()).collect();
+        if let Ok(details) = load_video_details(&state, &ids, &api_key).await {
+            results.retain(|result| details.get(&result.id).is_some_and(is_playable));
+        }
+    }
+    Ok(results)
+}
+
+/// Public and allowed to play outside youtube.com.
+fn is_playable(video: &Value) -> bool {
+    video.pointer("/status/embeddable").and_then(Value::as_bool) != Some(false)
+        && video
+            .pointer("/status/privacyStatus")
+            .and_then(Value::as_str)
+            == Some("public")
+}
+
+/// Pulls `playlistPanelVideoRenderer` items out of an InnerTube `next`
+/// response's playlist panel (the Mix queue beside the watch page).
+fn parse_mix_results(payload: &Value) -> Vec<SearchResult> {
+    let items = payload
+        .pointer("/contents/twoColumnWatchNextResults/playlist/playlist/contents")
+        .and_then(Value::as_array);
+    let Some(items) = items else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("playlistPanelVideoRenderer"))
+        .filter_map(|video| {
+            let id = text_at(video, "/videoId");
+            if !is_video_id(&id) {
+                return None;
+            }
+            let title = text_at(video, "/title/simpleText");
+            if title.is_empty() {
+                return None;
+            }
+            let channel = text_at(video, "/shortBylineText/runs/0/text");
+            let channel_id = non_empty(text_at(
+                video,
+                "/shortBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId",
+            ));
+            let duration = parse_clock_duration(&text_at(video, "/lengthText/simpleText"));
+            let thumbnail = format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+            Some(SearchResult {
+                id,
+                title,
+                channel: if channel.is_empty() {
+                    "YouTube".to_owned()
+                } else {
+                    channel
+                },
+                channel_id,
+                duration,
+                thumbnail,
+            })
+        })
+        .collect()
+}
+
 /// Pulls `videoRenderer` items out of an InnerTube search response. The
 /// layout is deeply nested (section list → item sections → items); anything
 /// that isn't a plain video (shelves, ads, channels) is skipped.
@@ -851,6 +982,35 @@ fn parse_clock_duration(value: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_innertube_mix_results() {
+        let payload = serde_json::json!({
+            "contents": { "twoColumnWatchNextResults": { "playlist": { "playlist": { "contents": [
+                { "playlistPanelVideoRenderer": {
+                    "videoId": "GCdwKhTtNNw",
+                    "title": { "simpleText": "The Neighbourhood - Sweater Weather" },
+                    "shortBylineText": { "runs": [{ "text": "The Neighbourhood", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc" } } }] },
+                    "lengthText": { "simpleText": "4:13" }
+                } },
+                { "automixPreviewVideoRenderer": {} },
+                { "playlistPanelVideoRenderer": { "videoId": "bad", "title": { "simpleText": "Nope" } } }
+            ] } } } }
+        });
+        let results = parse_mix_results(&payload);
+        assert_eq!(
+            results,
+            vec![SearchResult {
+                id: "GCdwKhTtNNw".to_owned(),
+                title: "The Neighbourhood - Sweater Weather".to_owned(),
+                channel: "The Neighbourhood".to_owned(),
+                channel_id: Some("UCabc".to_owned()),
+                duration: 253,
+                thumbnail: "https://i.ytimg.com/vi/GCdwKhTtNNw/mqdefault.jpg".to_owned(),
+            }]
+        );
+        assert!(parse_mix_results(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn parses_innertube_search_results() {

@@ -137,3 +137,27 @@ export async function searchYouTube(query: string, signal?: AbortSignal): Promis
   if (!response.ok) throw new TapedeckApiError(body.error?.message ?? fallback, body.error?.code)
   return Array.isArray(body.results) ? body.results : []
 }
+
+/** YouTube's auto-generated Mix ("radio") for a video — about 25 songs
+ *  YouTube considers similar, usually starting with the seed itself. */
+export async function youtubeMix(videoId: string): Promise<SearchResult[]> {
+  const fallback = 'Tapedeck could not load suggestions.'
+  if (isDesktopApp()) {
+    try {
+      const results = await invoke<SearchResult[]>('youtube_mix', { videoId })
+      return Array.isArray(results) ? results : []
+    } catch (error) {
+      throw toApiError(error, fallback)
+    }
+  }
+
+  let response: Response
+  try {
+    response = await fetch(`${configuredApiBase}/api/youtube/mix?v=${encodeURIComponent(videoId)}`)
+  } catch {
+    throw new TapedeckApiError('Tapedeck could not reach its server. Check that the API server is running.', 'SERVER_UNREACHABLE')
+  }
+  const body = (await response.json().catch(() => ({}))) as { results?: SearchResult[] } & ErrorBody
+  if (!response.ok) throw new TapedeckApiError(body.error?.message ?? fallback, body.error?.code)
+  return Array.isArray(body.results) ? body.results : []
+}
