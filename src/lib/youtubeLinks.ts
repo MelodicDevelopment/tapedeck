@@ -48,3 +48,35 @@ export function creatorPageUrl(track: Track, playlist: Playlist): string | null 
   if (!track.artist.trim()) return null
   return `https://www.youtube.com/results?search_query=${encodeURIComponent(track.artist.trim())}`
 }
+
+/** YouTube builds a temporary playlist from at most this many video ids per
+ *  link; any beyond it are silently dropped. */
+export const YOUTUBE_EXPORT_BATCH = 50
+
+export type YouTubeExportLink = {
+  url: string
+  /** 1-based positions of the first and last song this link covers. */
+  first: number
+  last: number
+}
+
+/**
+ * Links that open a mixtape's songs on youtube.com as a temporary playlist,
+ * which the user can then save to their own account there. No sign-in or API
+ * access involved: YouTube builds the playlist from the ids in the URL.
+ * Unavailable tracks are left out, and long mixtapes are split into several
+ * links because of YouTube's per-link cap.
+ */
+export function youtubeExportLinks(tracks: Track[]): YouTubeExportLink[] {
+  const ids = [...new Set(tracks.filter((track) => !track.unavailable).map((track) => track.id))]
+  const links: YouTubeExportLink[] = []
+  for (let start = 0; start < ids.length; start += YOUTUBE_EXPORT_BATCH) {
+    const batch = ids.slice(start, start + YOUTUBE_EXPORT_BATCH)
+    links.push({
+      url: `https://www.youtube.com/watch_videos?video_ids=${batch.join(',')}`,
+      first: start + 1,
+      last: start + batch.length,
+    })
+  }
+  return links
+}

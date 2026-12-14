@@ -28,13 +28,19 @@ export const sourceSwitcherStyles = (): TemplateResult => css`
     font-weight: 650;
   }
 
-  .source-card__rename {
+  .source-card__actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 2px;
+    margin: 0 12px 0 -8px;
+  }
+
+  .source-card__action {
     display: grid;
     width: 28px;
     height: 28px;
     flex: 0 0 auto;
     place-items: center;
-    margin: 0 12px 0 -8px;
     border: 0;
     border-radius: 7px;
     color: var(--td-faint);
@@ -43,12 +49,12 @@ export const sourceSwitcherStyles = (): TemplateResult => css`
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .source-card__rename:hover {
+  .source-card__action:hover {
     color: var(--td-text);
     background: var(--td-raised);
   }
 
-  .source-card__rename svg {
+  .source-card__action svg {
     width: 14px;
     height: 14px;
   }
@@ -217,9 +223,26 @@ export const sourceSwitcherStyles = (): TemplateResult => css`
     color: var(--td-accent);
   }
 
-  .source-switcher__row--new svg {
+  .source-switcher__row--new svg,
+  .source-switcher__row--export svg {
     width: 15px;
     height: 15px;
+  }
+
+  .source-switcher__row--export {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .source-switcher__row--export svg {
+    color: var(--td-faint);
+  }
+
+  .source-switcher__note {
+    margin: 6px 8px 4px;
+    color: var(--td-muted);
+    font-size: 11px;
+    line-height: 1.4;
   }
 
   @media (max-width: 900px) {

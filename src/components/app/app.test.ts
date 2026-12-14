@@ -524,6 +524,63 @@ describe('td-app (DOM)', () => {
     expect(activePlaylist()).not.toBe(before)
   })
 
+  it('opens the playing mixtape on YouTube as a playlist link', async () => {
+    await mountApp()
+    await loadPlaylist()
+    // Only mixtapes get the button.
+    expect(deepQuery('.source-card__action')).toBeNull()
+
+    const { library } = await import('../../store/state')
+    const actions = await import('../../store/actions')
+    actions.createMixtape('Road trip', apiPlaylist.tracks[0])
+    const mixtapeId = library().mixtapes[0].id
+    actions.toggleMixtapeTrack(mixtapeId, apiPlaylist.tracks[1])
+    actions.playMixtape(mixtapeId)
+    await flush()
+
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    const button = deepQuery('[aria-label="Open Road trip in YouTube"]') as HTMLButtonElement
+    button.click()
+    await flush()
+
+    // The unavailable track is left out; short mixtapes open without a menu.
+    expect(open).toHaveBeenCalledWith(
+      'https://www.youtube.com/watch_videos?video_ids=dQw4w9WgXcQ',
+      '_blank',
+      'noopener,noreferrer',
+    )
+    expect(deepQuery('.source-switcher')).toBeNull()
+  })
+
+  it('offers a mixtape longer than 50 songs to YouTube in parts', async () => {
+    await mountApp()
+    await loadPlaylist()
+    const { library } = await import('../../store/state')
+    const actions = await import('../../store/actions')
+    actions.createMixtape('Marathon', apiPlaylist.tracks[0])
+    const mixtapeId = library().mixtapes[0].id
+    for (let index = 0; index < 60; index += 1) {
+      actions.toggleMixtapeTrack(mixtapeId, { id: `video-${index}`, title: `Song ${index}`, artist: 'Band', duration: 10 })
+    }
+    actions.playMixtape(mixtapeId)
+    await flush()
+
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    ;(deepQuery('[aria-label="Open Marathon in YouTube"]') as HTMLButtonElement).click()
+    await flush()
+    expect(open).not.toHaveBeenCalled()
+
+    const parts = deepQueryAll('.source-switcher__row--export') as HTMLButtonElement[]
+    expect(parts.map((part) => part.textContent?.trim())).toEqual(['Songs 1–50', 'Songs 51–61'])
+    parts[1].click()
+    await flush()
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(String(open.mock.calls[0][0])).toContain('watch_videos?video_ids=video-49,video-50,')
+    expect(deepQuery('.source-switcher')).toBeNull()
+  })
+
   it('re-issues playVideo when YouTube leaves the video cued after onReady', async () => {
     dropPlayRequests = true
     await mountApp()

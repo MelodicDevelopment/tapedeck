@@ -5,6 +5,7 @@
 // thumbnail while the dropdown is open.
 import { html, unsafeHTML, type TemplateResult } from '@melodicdev/core'
 import { thumbnailUrl, type Playlist } from '../../data/mockPlaylist'
+import { YOUTUBE_EXPORT_BATCH, type YouTubeExportLink } from '../../lib/youtubeLinks'
 import { changeSource, openSavedSource, playMixtape } from '../../store/actions'
 import { icon } from '../../ui/icons'
 import { keyed } from '../../ui/keyed'
@@ -41,13 +42,14 @@ export function sourceSwitcherTemplate(c: SourceSwitcherComponent): TemplateResu
       </div>
     `
   }
+  const exportLinks = c.exportLinks()
   return html`
     <div class="source-card">
       <div class="source-card__head">
         <button
           type="button"
           class="source-card__trigger"
-          @click=${() => (c.open = !c.open)}
+          @click=${() => c.toggleSwitcher()}
           aria-expanded=${c.open ? 'true' : 'false'}
           aria-haspopup="listbox"
           aria-label=${`Switch from ${playlist.name}`}
@@ -61,20 +63,65 @@ export function sourceSwitcherTemplate(c: SourceSwitcherComponent): TemplateResu
         </button>
         ${c.playingMixtapeId()
           ? html`
-              <button
-                type="button"
-                class="source-card__rename"
-                @click=${() => c.startRename()}
-                aria-label=${`Rename ${playlist.name}`}
-                title="Rename mixtape"
-              >
-                ${unsafeHTML(icon('pencil'))}
-              </button>
+              <div class="source-card__actions">
+                ${exportLinks.length > 0
+                  ? html`
+                      <button
+                        type="button"
+                        class="source-card__action"
+                        @click=${() => c.openInYouTube()}
+                        aria-label=${`Open ${playlist.name} in YouTube`}
+                        aria-haspopup=${exportLinks.length > 1 ? 'menu' : undefined}
+                        aria-expanded=${exportLinks.length > 1 ? (c.exportOpen ? 'true' : 'false') : undefined}
+                        title="Open in YouTube, where you can save it as a playlist"
+                      >
+                        ${unsafeHTML(icon('youtube'))}
+                      </button>
+                    `
+                  : html``}
+                <button
+                  type="button"
+                  class="source-card__action"
+                  @click=${() => c.startRename()}
+                  aria-label=${`Rename ${playlist.name}`}
+                  title="Rename mixtape"
+                >
+                  ${unsafeHTML(icon('pencil'))}
+                </button>
+              </div>
             `
           : html``}
       </div>
 
       ${c.open ? switcherList(c, playlist) : html``}
+      ${c.exportOpen && exportLinks.length > 1 ? exportMenu(c, exportLinks) : html``}
+    </div>
+  `
+}
+
+/** For mixtapes longer than one YouTube link can hold: one row per batch. */
+function exportMenu(c: SourceSwitcherComponent, links: YouTubeExportLink[]): TemplateResult {
+  return html`
+    <div class="source-switcher" role="menu" aria-label="Open in YouTube">
+      <p class="source-switcher__label">Open in YouTube</p>
+      ${links.map((link) =>
+        keyed(
+          link.url,
+          html`
+            <button
+              type="button"
+              class="source-switcher__row source-switcher__row--export"
+              role="menuitem"
+              @click=${() => c.openExportLink(link)}
+            >
+              ${unsafeHTML(icon('youtube'))} Songs ${link.first}–${link.last}
+            </button>
+          `,
+        ),
+      )}
+      <p class="source-switcher__note">
+        YouTube opens ${YOUTUBE_EXPORT_BATCH} songs at a time. Save each part to the same playlist there.
+      </p>
     </div>
   `
 }

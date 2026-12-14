@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Playlist, Track } from '../data/mockPlaylist'
-import { classifyYouTubeLink, creatorPageUrl } from './youtubeLinks'
+import { classifyYouTubeLink, creatorPageUrl, youtubeExportLinks } from './youtubeLinks'
 
 const onScreen = 'dQw4w9WgXcQ'
 
@@ -60,5 +60,41 @@ describe('creatorPageUrl', () => {
 
   it('has nothing to link for unavailable tracks', () => {
     expect(creatorPageUrl({ ...track, unavailable: true }, playlist)).toBeNull()
+  })
+})
+
+describe('youtubeExportLinks', () => {
+  const song = (id: string, extra: Partial<Track> = {}): Track => ({ id, title: id, artist: 'Band', duration: 10, ...extra })
+
+  it('builds one temporary-playlist link in mixtape order', () => {
+    expect(youtubeExportLinks([song('aaaaaaaaaaa'), song('bbbbbbbbbbb')])).toEqual([
+      { url: 'https://www.youtube.com/watch_videos?video_ids=aaaaaaaaaaa,bbbbbbbbbbb', first: 1, last: 2 },
+    ])
+  })
+
+  it('leaves out unavailable tracks and repeats', () => {
+    const links = youtubeExportLinks([
+      song('aaaaaaaaaaa'),
+      song('gone', { unavailable: true }),
+      song('aaaaaaaaaaa'),
+      song('bbbbbbbbbbb'),
+    ])
+    expect(links).toHaveLength(1)
+    expect(links[0].url).toBe('https://www.youtube.com/watch_videos?video_ids=aaaaaaaaaaa,bbbbbbbbbbb')
+  })
+
+  it('splits long mixtapes at 50 songs per link', () => {
+    const links = youtubeExportLinks(Array.from({ length: 120 }, (_, index) => song(`video-${index}`)))
+    expect(links.map(({ first, last }) => [first, last])).toEqual([
+      [1, 50],
+      [51, 100],
+      [101, 120],
+    ])
+    expect(links[1].url.split('=')[1].split(',')).toHaveLength(50)
+    expect(links[2].url).toContain('video_ids=video-100,')
+  })
+
+  it('has nothing to open when no track is playable', () => {
+    expect(youtubeExportLinks([song('gone', { unavailable: true })])).toEqual([])
   })
 })

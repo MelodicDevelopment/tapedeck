@@ -1,4 +1,6 @@
 import { MelodicComponent } from '@melodicdev/core'
+import { openExternal } from '../../api/shell'
+import { youtubeExportLinks, type YouTubeExportLink } from '../../lib/youtubeLinks'
 import { renameMixtape } from '../../store/actions'
 import { activePlaylist, library, playingMixtapeId } from '../../store/state'
 import { createDismiss } from '../../ui/dismiss'
@@ -8,7 +10,8 @@ import { sourceSwitcherStyles } from './source-switcher.styles'
 /**
  * td-source-switcher — the "now playing source" card at the top of the queue
  * panel, with a dropdown listing mixtapes and saved sources. While a mixtape
- * is playing its name can be edited in place.
+ * is playing its name can be edited in place, and its songs opened on
+ * YouTube as a playlist to save there.
  */
 @MelodicComponent({
   selector: 'td-source-switcher',
@@ -22,6 +25,8 @@ export class SourceSwitcherComponent {
   public library = library
   public playingMixtapeId = playingMixtapeId
   public open = false
+  /** The "which 50 songs" menu, for mixtapes too long for one YouTube link. */
+  public exportOpen = false
 
   /** Inline rename of the playing mixtape. */
   public editing = false
@@ -33,8 +38,11 @@ export class SourceSwitcherComponent {
   public onCreate(): void {
     this._disposeDismiss = createDismiss(
       this.elementRef,
-      () => this.open,
-      () => (this.open = false),
+      () => this.open || this.exportOpen,
+      () => {
+        this.open = false
+        this.exportOpen = false
+      },
     )
   }
 
@@ -57,9 +65,38 @@ export class SourceSwitcherComponent {
     action()
   }
 
+  public toggleSwitcher(): void {
+    this.exportOpen = false
+    this.open = !this.open
+  }
+
+  /** The playing mixtape as YouTube links; empty when it isn't a mixtape or
+   *  has nothing playable. */
+  public exportLinks(): YouTubeExportLink[] {
+    if (!this.playingMixtapeId()) return []
+    return youtubeExportLinks(this.activePlaylist()?.tracks ?? [])
+  }
+
+  /** Opens the mixtape on YouTube, or the part menu when it needs several links. */
+  public openInYouTube(): void {
+    const links = this.exportLinks()
+    this.open = false
+    if (links.length > 1) {
+      this.exportOpen = !this.exportOpen
+      return
+    }
+    if (links.length === 1) this.openExportLink(links[0])
+  }
+
+  public openExportLink(link: YouTubeExportLink): void {
+    this.exportOpen = false
+    openExternal(link.url).catch(() => {})
+  }
+
   public startRename(): void {
     if (!this.playingMixtapeId()) return
     this.open = false
+    this.exportOpen = false
     this.draftName = this.activePlaylist()?.name ?? ''
     this._focusPending = true
     this.editing = true
