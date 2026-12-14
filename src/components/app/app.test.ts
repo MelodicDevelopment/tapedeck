@@ -29,6 +29,7 @@ import '../youtube-player'
 import '../mixtape-picker'
 import '../shortcuts-modal'
 import '../confirm-dialog'
+import '../youtube-export'
 
 import { resetStores } from '../../test/reset-stores'
 
@@ -579,6 +580,62 @@ describe('td-app (DOM)', () => {
     expect(open).toHaveBeenCalledTimes(1)
     expect(String(open.mock.calls[0][0])).toContain('watch_videos?video_ids=video-49,video-50,')
     expect(deepQuery('.source-switcher')).toBeNull()
+  })
+
+  it('walks the Save to YouTube dialog from the choice of audience to the playlist link', async () => {
+    await mountApp()
+    const { youtubeExport } = await import('../../store/state')
+    youtubeExport.set({
+      name: 'Road trip',
+      videoIds: ['dQw4w9WgXcQ', '9bZkp7q19f0'],
+      privacy: 'unlisted',
+      phase: 'confirm',
+      done: 0,
+    })
+    await flush()
+
+    const dialog = deepQuery('.youtube-export') as HTMLElement
+    expect(dialog.getAttribute('aria-label')).toBe('Save “Road trip” to YouTube')
+    expect(dialog.textContent).toContain('2 videos')
+    const choices = deepQueryAll('.export-privacy__option input') as HTMLInputElement[]
+    expect(choices.map((choice) => [choice.value, choice.checked])).toEqual([
+      ['unlisted', true],
+      ['public', false],
+      ['private', false],
+    ])
+    choices[2].click()
+    await flush()
+    expect(youtubeExport()?.privacy).toBe('private')
+
+    youtubeExport.set({
+      ...youtubeExport()!,
+      phase: 'done',
+      result: {
+        playlistId: 'PLnew',
+        url: 'https://www.youtube.com/playlist?list=PLnew',
+        added: 1,
+        skipped: ['9bZkp7q19f0'],
+        incomplete: null,
+      },
+    })
+    await flush()
+    expect((deepQuery('.export-link__field') as HTMLInputElement).value).toBe(
+      'https://www.youtube.com/playlist?list=PLnew',
+    )
+    const text = (deepQuery('.youtube-export') as HTMLElement).textContent ?? ''
+    expect(text).toContain('1 video is in your new playlist')
+    expect(text).toContain('YouTube would not add 1 video')
+
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    const openButton = deepQueryAll('.export-actions .button--primary')[0] as HTMLButtonElement
+    openButton.click()
+    await flush()
+    expect(open).toHaveBeenCalledWith('https://www.youtube.com/playlist?list=PLnew', '_blank', 'noopener,noreferrer')
+
+    ;(deepQuery('.modal__close') as HTMLButtonElement).click()
+    await flush()
+    expect(deepQuery('td-youtube-export')).toBeNull()
   })
 
   it('re-issues playVideo when YouTube leaves the video cued after onReady', async () => {

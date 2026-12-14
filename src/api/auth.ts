@@ -10,6 +10,8 @@ export type AuthStatus = {
   configured: boolean
   authenticated: boolean
   user?: GoogleUser
+  /** The login may create playlists on the user's YouTube account. */
+  youtubeAccess?: boolean
 }
 
 type CommandError = {
@@ -56,6 +58,16 @@ export async function signInWithGoogle() {
     return await invoke<AuthStatus>('sign_in_with_google')
   } catch (error) {
     throw normalizeCommandError(error, 'Tapedeck could not complete Google sign-in.')
+  }
+}
+
+/** Asks Google for permission to create playlists on the user's YouTube
+ *  account (signing in first if needed). Opens the system browser. */
+export async function grantYouTubeAccess() {
+  try {
+    return await invoke<AuthStatus>('grant_youtube_access')
+  } catch (error) {
+    throw normalizeCommandError(error, 'Tapedeck could not get permission to save to YouTube.')
   }
 }
 

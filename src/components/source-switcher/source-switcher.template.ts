@@ -43,6 +43,8 @@ export function sourceSwitcherTemplate(c: SourceSwitcherComponent): TemplateResu
     `
   }
   const exportLinks = c.exportLinks()
+  // The part menu only exists for the browser build's link-out.
+  const hasPartMenu = !c.canSaveToYouTube && exportLinks.length > 1
   return html`
     <div class="source-card">
       <div class="source-card__head">
@@ -70,10 +72,12 @@ export function sourceSwitcherTemplate(c: SourceSwitcherComponent): TemplateResu
                         type="button"
                         class="source-card__action"
                         @click=${() => c.openInYouTube()}
-                        aria-label=${`Open ${playlist.name} in YouTube`}
-                        aria-haspopup=${exportLinks.length > 1 ? 'menu' : undefined}
-                        aria-expanded=${exportLinks.length > 1 ? (c.exportOpen ? 'true' : 'false') : undefined}
-                        title="Open in YouTube, where you can save it as a playlist"
+                        aria-label=${c.canSaveToYouTube
+                          ? `Save ${playlist.name} to YouTube`
+                          : `Open ${playlist.name} in YouTube`}
+                        aria-haspopup=${hasPartMenu ? 'menu' : undefined}
+                        aria-expanded=${hasPartMenu ? (c.exportOpen ? 'true' : 'false') : undefined}
+                        title=${c.canSaveToYouTube ? 'Save to YouTube as a playlist' : 'Open in YouTube'}
                       >
                         ${unsafeHTML(icon('youtube'))}
                       </button>
@@ -94,7 +98,7 @@ export function sourceSwitcherTemplate(c: SourceSwitcherComponent): TemplateResu
       </div>
 
       ${c.open ? switcherList(c, playlist) : html``}
-      ${c.exportOpen && exportLinks.length > 1 ? exportMenu(c, exportLinks) : html``}
+      ${c.exportOpen && hasPartMenu ? exportMenu(c, exportLinks) : html``}
     </div>
   `
 }
@@ -120,7 +124,7 @@ function exportMenu(c: SourceSwitcherComponent, links: YouTubeExportLink[]): Tem
         ),
       )}
       <p class="source-switcher__note">
-        YouTube opens ${YOUTUBE_EXPORT_BATCH} songs at a time. Save each part to the same playlist there.
+        YouTube opens ${YOUTUBE_EXPORT_BATCH} songs at a time.
       </p>
     </div>
   `

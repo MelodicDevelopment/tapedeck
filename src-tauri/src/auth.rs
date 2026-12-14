@@ -20,6 +20,9 @@ const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_ENDPOINT: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const REVOCATION_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const SCOPES: &str = "openid email profile https://www.googleapis.com/auth/drive.appdata";
+/// Lets Tapedeck create playlists on the user's YouTube account. Never asked
+/// for at sign-in: only when the user saves a mixtape to YouTube.
+const YOUTUBE_SCOPE: &str = "https://www.googleapis.com/auth/youtube";
 const KEYRING_SERVICE: &str = "com.melodicdevelopment.tapedeck";
 const KEYRING_ACCOUNT: &str = "google-refresh-token";
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
@@ -34,6 +37,8 @@ struct AccessSession {
     access_token: String,
     expires_at: Instant,
     user: GoogleUser,
+    /// Whether this login was granted `YOUTUBE_SCOPE`.
+    youtube_access: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +55,28 @@ pub struct AuthStatus {
     pub configured: bool,
     pub authenticated: bool,
     pub user: Option<GoogleUser>,
+    /// The login may create playlists on the user's YouTube account.
+    pub youtube_access: bool,
+}
+
+impl AuthStatus {
+    fn signed_out(configured: bool) -> Self {
+        Self {
+            configured,
+            authenticated: false,
+            user: None,
+            youtube_access: false,
+        }
+    }
+
+    fn signed_in(user: Option<GoogleUser>, youtube_access: bool) -> Self {
+        Self {
+            configured: true,
+            authenticated: true,
+            user,
+            youtube_access,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -72,6 +99,13 @@ impl CommandError {
             "Sign in with Google to load YouTube videos, channels, and playlists.",
         )
     }
+
+    fn youtube_access_required() -> Self {
+        Self::new(
+            "YOUTUBE_ACCESS_REQUIRED",
+            "Tapedeck needs your permission to create playlists on your YouTube account.",
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,6 +113,13 @@ struct TokenResponse {
     access_token: String,
     expires_in: Option<u64>,
     refresh_token: Option<String>,
+    /// Space-separated scopes the token actually carries. Google lets users
+    /// untick individual permissions, so this can be less than was asked for.
+    scope: Option<String>,
+}
+
+fn grants_youtube(scope: Option<&str>) -> bool {
+    scope.is_some_and(|granted| granted.split_whitespace().any(|item| item == YOUTUBE_SCOPE))
 }
 
 #[derive(Deserialize)]
@@ -343,6 +384,7 @@ async fn refresh_session(
     .await?;
     let user = fetch_user(&state.client, &token.access_token).await?;
     Ok(AccessSession {
+        youtube_access: grants_youtube(token.scope.as_deref()),
         access_token: token.access_token,
         expires_at: Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
         user,
@@ -363,49 +405,43 @@ pub async fn access_token(state: &AppState) -> Result<String, CommandError> {
     Ok(access_token)
 }
 
+/// An access token that may create playlists on the user's YouTube account,
+/// or `YOUTUBE_ACCESS_REQUIRED` when the login was never given that
+/// permission (see `grant_youtube_access`).
+pub async fn youtube_access_token(state: &AppState) -> Result<String, CommandError> {
+    let token = access_token(state).await?;
+    match state.session()? {
+        Some(session) if session.youtube_access => Ok(token),
+        _ => Err(CommandError::youtube_access_required()),
+    }
+}
+
 #[tauri::command]
 pub async fn google_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, CommandError> {
     if google_client().is_none() {
-        return Ok(AuthStatus {
-            configured: false,
-            authenticated: false,
-            user: None,
-        });
+        return Ok(AuthStatus::signed_out(false));
     }
 
     if let Some(session) = state.session()? {
         if session.expires_at > Instant::now() + Duration::from_secs(30) {
-            return Ok(AuthStatus {
-                configured: true,
-                authenticated: true,
-                user: Some(session.user),
-            });
+            return Ok(AuthStatus::signed_in(
+                Some(session.user),
+                session.youtube_access,
+            ));
         }
     }
 
     let Some(refresh_token) = read_refresh_token()? else {
-        return Ok(AuthStatus {
-            configured: true,
-            authenticated: false,
-            user: None,
-        });
+        return Ok(AuthStatus::signed_out(true));
     };
 
     match refresh_session(&state, &refresh_token).await {
         Ok(session) => {
-            let user = session.user.clone();
+            let status = AuthStatus::signed_in(Some(session.user.clone()), session.youtube_access);
             state.set_session(Some(session))?;
-            Ok(AuthStatus {
-                configured: true,
-                authenticated: true,
-                user: Some(user),
-            })
+            Ok(status)
         }
-        Err(error) if error.code == "AUTH_REQUIRED" => Ok(AuthStatus {
-            configured: true,
-            authenticated: false,
-            user: None,
-        }),
+        Err(error) if error.code == "AUTH_REQUIRED" => Ok(AuthStatus::signed_out(true)),
         Err(error) => Err(error),
     }
 }
@@ -512,8 +548,14 @@ fn callback_response(
     ))
 }
 
-#[tauri::command]
-pub async fn sign_in_with_google(state: State<'_, AppState>) -> Result<AuthStatus, CommandError> {
+/// Runs Google's installed-app sign-in in the system browser for `scopes` and
+/// stores the resulting login. `login_hint` preselects an account, so adding
+/// a permission to an existing login doesn't quietly switch accounts.
+async fn authorize(
+    state: &AppState,
+    scopes: &str,
+    login_hint: Option<&str>,
+) -> Result<AuthStatus, CommandError> {
     let (client_id, client_secret) = google_client().ok_or_else(|| {
         CommandError::new(
             "GOOGLE_CLIENT_NOT_CONFIGURED",
@@ -547,12 +589,17 @@ pub async fn sign_in_with_google(state: State<'_, AppState>) -> Result<AuthStatu
         .append_pair("client_id", &client_id)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("response_type", "code")
-        .append_pair("scope", SCOPES)
+        .append_pair("scope", scopes)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &oauth_state)
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
+    if let Some(email) = login_hint.filter(|email| !email.is_empty()) {
+        authorization_url
+            .query_pairs_mut()
+            .append_pair("login_hint", email);
+    }
 
     open::that_detached(authorization_url.as_str()).map_err(|_| {
         CommandError::new(
@@ -589,30 +636,48 @@ pub async fn sign_in_with_google(state: State<'_, AppState>) -> Result<AuthStatu
         )
     })?;
     store_refresh_token(&refresh_token)?;
+    let youtube_access = grants_youtube(token.scope.as_deref());
     // The sign-in is durable from here on — the refresh token is stored. A
     // failing profile fetch must not surface as a failed sign-in; the next
-    // status check refreshes the session and fills the profile in.
+    // status check refreshes the session and fills the profile in. The old
+    // session is dropped so that refresh happens on the new login.
     let user = match fetch_user(&state.client, &token.access_token).await {
         Ok(user) => user,
         Err(_) => {
-            return Ok(AuthStatus {
-                configured: true,
-                authenticated: true,
-                user: None,
-            })
+            state.set_session(None)?;
+            return Ok(AuthStatus::signed_in(None, youtube_access));
         }
     };
     state.set_session(Some(AccessSession {
         access_token: token.access_token,
         expires_at: Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600)),
         user: user.clone(),
+        youtube_access,
     }))?;
 
-    Ok(AuthStatus {
-        configured: true,
-        authenticated: true,
-        user: Some(user),
-    })
+    Ok(AuthStatus::signed_in(Some(user), youtube_access))
+}
+
+#[tauri::command]
+pub async fn sign_in_with_google(state: State<'_, AppState>) -> Result<AuthStatus, CommandError> {
+    authorize(&state, SCOPES, None).await
+}
+
+/// Asks Google for permission to create playlists on the user's YouTube
+/// account, on top of the normal sign-in. Works signed out too: it is then
+/// the sign-in itself. Fails if the user leaves the YouTube permission off.
+#[tauri::command]
+pub async fn grant_youtube_access(state: State<'_, AppState>) -> Result<AuthStatus, CommandError> {
+    let current_email = state.session()?.map(|session| session.user.email);
+    let scopes = format!("{SCOPES} {YOUTUBE_SCOPE}");
+    let status = authorize(&state, &scopes, current_email.as_deref()).await?;
+    if !status.youtube_access {
+        return Err(CommandError::new(
+            "YOUTUBE_ACCESS_DENIED",
+            "Google didn't give Tapedeck permission to manage your YouTube playlists. Try again and leave that permission ticked.",
+        ));
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -630,11 +695,7 @@ pub async fn sign_out_google(state: State<'_, AppState>) -> Result<AuthStatus, C
             .await;
     }
 
-    Ok(AuthStatus {
-        configured: google_client().is_some(),
-        authenticated: false,
-        user: None,
-    })
+    Ok(AuthStatus::signed_out(google_client().is_some()))
 }
 
 #[cfg(test)]
@@ -648,5 +709,18 @@ mod tests {
         assert!(!verifier.contains('='));
         assert!(!verifier.contains('+'));
         assert!(!verifier.contains('/'));
+    }
+
+    #[test]
+    fn youtube_access_is_read_from_the_granted_scopes() {
+        assert!(grants_youtube(Some(
+            "openid https://www.googleapis.com/auth/youtube email"
+        )));
+        // A narrower or merely similar scope is not the playlist permission.
+        assert!(!grants_youtube(Some(
+            "openid https://www.googleapis.com/auth/youtube.readonly"
+        )));
+        assert!(!grants_youtube(Some(SCOPES)));
+        assert!(!grants_youtube(None));
     }
 }

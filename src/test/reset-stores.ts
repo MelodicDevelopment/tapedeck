@@ -24,6 +24,7 @@ export function resetStores(): void {
   state.searchStatus.set('idle')
   state.searchError.set('')
   state.updateDismissed.set(false)
+  state.youtubeExport.set(null)
 
   player.currentIndex.set(0)
   player.playing.set(false)

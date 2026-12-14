@@ -73,14 +73,16 @@ The demo playlist works with zero configuration if you just want to see it run.
 Only needed when building from source — the prebuilt release ships with its own client. Sign-in uses your **own** OAuth client, so your usage is never mixed with anyone else's:
 
 1. Create a [Google Cloud](https://console.cloud.google.com) project and enable **YouTube Data API v3**.
-2. Configure the OAuth consent screen; add your Google account as a test user.
+2. Configure the OAuth consent screen; add your Google account as a test user. To use **Save to YouTube**, also add the `https://www.googleapis.com/auth/youtube` scope under data access.
 3. Create **Credentials → OAuth client ID → Desktop app**.
 4. Create **Credentials → API key**, restricted to YouTube Data API v3.
 5. Put these in `.env` as `TAPEDECK_GOOGLE_CLIENT_ID`, `TAPEDECK_GOOGLE_CLIENT_SECRET`, and `TAPEDECK_YOUTUBE_API_KEY`.
 
 All three values are embedded at build time. Google requires the Desktop-app secret at the token endpoint even with PKCE and [documents installed-app secrets as non-confidential](https://developers.google.com/identity/protocols/oauth2#installed) — but keep `.env` out of source control regardless.
 
-Tapedeck only ever reads public channel/playlist/video data, so YouTube access is a plain API key, not an OAuth scope. Sign-in requests `openid`, `email`, and `profile` to identify your account, plus `drive.appdata` if you enable library sync — nothing that can modify your YouTube account.
+Loading channels, playlists, and videos only reads public data, so it uses a plain API key, not your Google account. Sign-in requests `openid`, `email`, and `profile` to identify your account, plus `drive.appdata` if you enable library sync — nothing that can modify your YouTube account.
+
+The one exception is **Save to YouTube**, which creates a playlist on your account from a mixtape. The first time you use it, Tapedeck asks Google for the `youtube` scope; it is never requested at sign-in, and Tapedeck uses it only to create the playlists you save. Each video added costs 50 units of the project's 10,000-unit daily YouTube API quota, so a busy day can run it out.
 
 ## How it works
 

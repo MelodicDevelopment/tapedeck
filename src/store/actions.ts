@@ -1,6 +1,12 @@
 import { SignalEffect } from '@melodicdev/core'
 import { listen } from '@tauri-apps/api/event'
-import { DesktopCommandError, getGoogleAuthStatus, signInWithGoogle, signOutGoogle } from '../api/auth'
+import {
+  DesktopCommandError,
+  getGoogleAuthStatus,
+  grantYouTubeAccess,
+  signInWithGoogle,
+  signOutGoogle,
+} from '../api/auth'
 import { exportLibrary, loadLibrary, saveLibrary } from '../api/library'
 import { onMediaControl, updateMediaMetadata, updateMediaPlayback } from '../api/media'
 import { syncLibrary } from '../api/sync'
@@ -14,6 +20,7 @@ import {
   youtubeMix,
   type SearchResult,
 } from '../api/youtube'
+import { createYouTubePlaylist, type YouTubePrivacy } from '../api/youtubeExport'
 import { thumbnailUrl, type Playlist, type Track } from '../data/mockPlaylist'
 import {
   addMixtapeTracks,
@@ -37,7 +44,7 @@ import {
 import { pickSeeds, pickSuggestions, SEEDS_PER_ROUND, SUGGESTION_BATCH } from '../lib/suggestions'
 import { checkEmbeddable } from '../ui/embedCheck'
 import { extractYouTubeVideoId, looksLikeUrl, validateYouTubeSource, videoWatchUrl } from '../lib/validation'
-import { classifyYouTubeLink } from '../lib/youtubeLinks'
+import { classifyYouTubeLink, exportableVideoIds } from '../lib/youtubeLinks'
 import { toggleVideoFullscreen, wireWindowFullscreen } from '../ui/fullscreen'
 import * as player from './player'
 import {
@@ -65,6 +72,8 @@ import {
   suggestionsStatus,
   syncStatus,
   updateDismissed,
+  youtubeExport,
+  type YouTubeExport,
   url,
   view,
 } from './state'
@@ -441,6 +450,96 @@ export function renameMixtape(mixtapeId: string, name: string): void {
   const current = library()
   const next = libRenameMixtape(current, mixtapeId, name)
   if (next !== current) commitLibrary(next)
+}
+
+/** Bumped whenever a "Save to YouTube" attempt starts or is called off, so
+ *  an attempt still waiting on Google can tell it has been superseded. */
+let exportRun = 0
+
+/** Opens the "Save to YouTube" dialog for a mixtape. Nothing is sent to
+ *  YouTube until the user confirms there. */
+export function openYouTubeExport(mixtapeId: string): void {
+  const mixtape = library().mixtapes.find((entry) => entry.id === mixtapeId)
+  if (!mixtape) return
+  const videoIds = exportableVideoIds(mixtape.tracks)
+  if (videoIds.length === 0) return
+  exportRun += 1
+  // Unlisted by default: shareable by link without being published.
+  youtubeExport.set({ name: mixtape.name, videoIds, privacy: 'unlisted', phase: 'confirm', done: 0 })
+}
+
+export function setYouTubeExportPrivacy(privacy: YouTubePrivacy): void {
+  const current = youtubeExport()
+  if (current?.phase === 'confirm' || current?.phase === 'error') youtubeExport.set({ ...current, privacy })
+}
+
+/** Closes the dialog. Closing while Google's permission page is open calls
+ *  the export off. Ignored while YouTube is taking the videos: that can't be
+ *  cancelled, and its outcome needs somewhere to land. */
+export function closeYouTubeExport(): void {
+  if (youtubeExport()?.phase === 'saving') return
+  exportRun += 1
+  youtubeExport.set(null)
+}
+
+/**
+ * Creates the playlist on the user's YouTube account. The permission to do
+ * that is asked for here, the first time it is needed, never at sign-in.
+ */
+export async function confirmYouTubeExport(): Promise<void> {
+  const pending = youtubeExport()
+  if (!pending || (pending.phase !== 'confirm' && pending.phase !== 'error')) return
+  exportRun += 1
+  const run = exportRun
+  // False once the dialog was closed (or reopened) under this attempt.
+  const live = (): boolean => run === exportRun && youtubeExport() !== null
+  const update = (patch: Partial<YouTubeExport>): void => {
+    const current = youtubeExport()
+    if (live() && current) youtubeExport.set({ ...current, ...patch })
+  }
+  const authorize = async (): Promise<void> => {
+    update({ phase: 'authorizing', error: undefined })
+    // The login is real even if the dialog was closed meanwhile.
+    authStatus.set(await grantYouTubeAccess())
+  }
+  const save = async (): Promise<void> => {
+    // Closed while Google's page was open: don't create anything.
+    if (!live()) return
+    update({ phase: 'saving', done: 0, error: undefined })
+    const result = await createYouTubePlaylist(pending.name, pending.videoIds, pending.privacy, (done) =>
+      update({ done }),
+    )
+    update({ phase: 'done', result })
+  }
+  try {
+    const status = authStatus()
+    if (!status?.authenticated || !status.youtubeAccess) await authorize()
+    try {
+      await save()
+    } catch (saveError) {
+      // The permission can be withdrawn from Google's side between launches.
+      const lostAccess =
+        saveError instanceof DesktopCommandError &&
+        (saveError.code === 'YOUTUBE_ACCESS_REQUIRED' || saveError.code === 'AUTH_REQUIRED')
+      if (!lostAccess) throw saveError
+      await authorize()
+      await save()
+    }
+  } catch (exportError) {
+    update({
+      phase: 'error',
+      error:
+        exportError instanceof DesktopCommandError
+          ? exportError.message
+          : 'Tapedeck could not save this mixtape to YouTube.',
+    })
+  }
+}
+
+/** Opens the playlist the export just created, in the user's browser. */
+export function openExportedPlaylist(): void {
+  const url = youtubeExport()?.result?.url
+  if (url) openExternal(url).catch(() => {})
 }
 
 export function requestDeleteMixtape(mixtapeId: string): void {
@@ -1008,6 +1107,7 @@ function wireKeyboardShortcuts(): void {
 
 /** Test-only: reset module-level flow state between test cases. */
 export function resetActionState(): void {
+  exportRun = 0
   requestController = null
   searchController = null
   activeKey = undefined

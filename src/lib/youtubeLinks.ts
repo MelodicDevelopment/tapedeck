@@ -60,15 +60,21 @@ export type YouTubeExportLink = {
   last: number
 }
 
+/** The video ids worth sending to YouTube: playable ones, each once, in order. */
+export function exportableVideoIds(tracks: Track[]): string[] {
+  return [...new Set(tracks.filter((track) => !track.unavailable).map((track) => track.id))]
+}
+
 /**
- * Links that open a mixtape's songs on youtube.com as a temporary playlist,
- * which the user can then save to their own account there. No sign-in or API
- * access involved: YouTube builds the playlist from the ids in the URL.
+ * Links that open a mixtape's videos on youtube.com as a temporary playlist
+ * to play there. YouTube builds it from the ids in the URL, with no sign-in,
+ * but offers no way to keep it: saving a real playlist goes through
+ * `createYouTubePlaylist` instead. This is the browser build's fallback.
  * Unavailable tracks are left out, and long mixtapes are split into several
  * links because of YouTube's per-link cap.
  */
 export function youtubeExportLinks(tracks: Track[]): YouTubeExportLink[] {
-  const ids = [...new Set(tracks.filter((track) => !track.unavailable).map((track) => track.id))]
+  const ids = exportableVideoIds(tracks)
   const links: YouTubeExportLink[] = []
   for (let start = 0; start < ids.length; start += YOUTUBE_EXPORT_BATCH) {
     const batch = ids.slice(start, start + YOUTUBE_EXPORT_BATCH)

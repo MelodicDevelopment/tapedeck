@@ -2,6 +2,7 @@ import { computed, signal } from '@melodicdev/core'
 import { isDesktopApp, type AuthStatus } from '../api/auth'
 import type { SyncedDevice } from '../api/sync'
 import type { SearchResult } from '../api/youtube'
+import type { YouTubeExportResult, YouTubePrivacy } from '../api/youtubeExport'
 import type { StagedUpdate } from '../api/updates'
 import type { Playlist, Track } from '../data/mockPlaylist'
 import { mixtapeToPlaylist, partitionSourceTracks, type Library, type Mixtape, emptyLibrary } from '../lib/library'
@@ -49,6 +50,22 @@ export const suggestionsMixtapeId = signal<string | null>(null)
 export const suggestions = signal<SearchResult[]>([])
 export const suggestionsStatus = signal<SuggestionsStatus>('idle')
 export const suggestionsError = signal('')
+
+/** The "Save to YouTube" dialog for a mixtape; null while it is closed.
+ *  `confirm` waits for the user, `authorizing` for Google's permission page
+ *  in the browser, `saving` for YouTube to take the videos. */
+export type YouTubeExportPhase = 'confirm' | 'authorizing' | 'saving' | 'done' | 'error'
+export type YouTubeExport = {
+  name: string
+  videoIds: string[]
+  privacy: YouTubePrivacy
+  phase: YouTubeExportPhase
+  /** Videos handled so far while saving. */
+  done: number
+  result?: YouTubeExportResult
+  error?: string
+}
+export const youtubeExport = signal<YouTubeExport | null>(null)
 
 /** Set once a newer release has been downloaded and is ready to install. */
 export const stagedUpdate = signal<StagedUpdate | null>(null)

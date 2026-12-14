@@ -2,6 +2,7 @@ mod auth;
 mod dns;
 mod library;
 mod media;
+mod playlist_export;
 mod sync;
 mod youtube;
 
@@ -108,6 +109,8 @@ pub fn run() {
             auth::google_auth_status,
             auth::sign_in_with_google,
             auth::sign_out_google,
+            auth::grant_youtube_access,
+            playlist_export::create_youtube_playlist,
             youtube::resolve_youtube_source,
             youtube::resolve_video,
             youtube::search_youtube,

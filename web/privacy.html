@@ -240,8 +240,9 @@
           Tapedeck account, no Tapedeck server, and no telemetry.
           Your Google sign-in exists only to identify your account and, if you turn on sync, to store your
           library in a private folder in your own Google Drive. YouTube channel, playlist, and video data is
-          fetched separately using Tapedeck's own API key, not your Google account — Tapedeck only ever reads
-          public YouTube data, never your subscriptions or account. Nothing you do in Tapedeck is sent to
+          fetched separately using Tapedeck's own API key, not your Google account. Tapedeck touches your
+          YouTube account in one case only: when you choose to save a mixtape to YouTube, it creates that
+          playlist on your account, after asking your permission. Nothing you do in Tapedeck is sent to
           Melodic Development or any third party we control, because we don't operate any backend for the app
           to send it to.
         </p>
@@ -266,6 +267,7 @@
         <ul>
           <li><strong><code>openid</code>, <code>email</code>, <code>profile</code></strong> — to show your name and avatar in the app; no other use.</li>
           <li><strong><code>drive.appdata</code></strong> — access to a hidden, app-specific folder in your Google Drive (not your regular Drive files), used only if you enable multi-device library sync. This folder is not visible in the Drive UI and no other app can read it.</li>
+          <li><strong><code>youtube</code></strong> — requested only if you use <em>Save to YouTube</em>, the first time you do, and never at sign-in. Google describes it as letting Tapedeck manage your YouTube account. Tapedeck uses it for one thing: creating a playlist on your account from a mixtape you chose to save, and adding that mixtape's videos to it. It does not read your subscriptions, history, or existing playlists, and it does not change or delete anything already on your account.</li>
         </ul>
         <p>
           These calls are made directly from the Tapedeck app on your device to Google's servers using your
@@ -274,9 +276,10 @@
         <p>
           Resolving the channels, playlists, and videos you paste into Tapedeck uses the YouTube Data API
           separately, authenticated with Tapedeck's own API key rather than your Google account. This is
-          possible because Tapedeck only ever reads public YouTube data — it never reads your subscriptions,
-          uploads videos, or modifies your YouTube account, and your Google sign-in is never involved in
-          those requests.
+          possible because those requests only read public YouTube data. They never read your subscriptions,
+          and your Google sign-in is not involved in them. Saving a mixtape to YouTube is the only time
+          Tapedeck uses your Google account with YouTube, and the only thing it changes there is the new
+          playlist it creates.
         </p>
       </section>
 

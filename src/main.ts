@@ -16,6 +16,7 @@ import './components/youtube-player'
 import './components/mixtape-picker'
 import './components/shortcuts-modal'
 import './components/confirm-dialog'
+import './components/youtube-export'
 
 import { bootstrap } from './store/actions'
 

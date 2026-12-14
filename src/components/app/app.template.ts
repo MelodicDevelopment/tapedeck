@@ -29,5 +29,6 @@ export function appTemplate(c: AppComponent): TemplateResult {
     ${!hasPlayer || c.view() !== 'loaded' ? html`<td-welcome-screen></td-welcome-screen>` : html``}
     ${c.pickerTrack() ? html`<td-mixtape-picker></td-mixtape-picker>` : html``}
     ${c.confirmDeleteMixtape() ? html`<td-confirm-dialog></td-confirm-dialog>` : html``}
+    ${c.youtubeExport() ? html`<td-youtube-export></td-youtube-export>` : html``}
   `
 }

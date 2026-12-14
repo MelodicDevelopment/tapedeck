@@ -1,8 +1,8 @@
 import { MelodicComponent } from '@melodicdev/core'
 import { openExternal } from '../../api/shell'
 import { youtubeExportLinks, type YouTubeExportLink } from '../../lib/youtubeLinks'
-import { renameMixtape } from '../../store/actions'
-import { activePlaylist, library, playingMixtapeId } from '../../store/state'
+import { openYouTubeExport, renameMixtape } from '../../store/actions'
+import { activePlaylist, desktop, library, playingMixtapeId } from '../../store/state'
 import { createDismiss } from '../../ui/dismiss'
 import { sourceSwitcherTemplate } from './source-switcher.template'
 import { sourceSwitcherStyles } from './source-switcher.styles'
@@ -10,8 +10,9 @@ import { sourceSwitcherStyles } from './source-switcher.styles'
 /**
  * td-source-switcher — the "now playing source" card at the top of the queue
  * panel, with a dropdown listing mixtapes and saved sources. While a mixtape
- * is playing its name can be edited in place, and its songs opened on
- * YouTube as a playlist to save there.
+ * is playing its name can be edited in place, and it can be saved to the
+ * user's YouTube account as a playlist (desktop) or opened on YouTube to
+ * play there (browser build, which has no Google login to save with).
  */
 @MelodicComponent({
   selector: 'td-source-switcher',
@@ -25,6 +26,8 @@ export class SourceSwitcherComponent {
   public library = library
   public playingMixtapeId = playingMixtapeId
   public open = false
+  /** Desktop can create a real playlist; the browser build only links out. */
+  public readonly canSaveToYouTube: boolean = desktop
   /** The "which 50 songs" menu, for mixtapes too long for one YouTube link. */
   public exportOpen = false
 
@@ -77,10 +80,16 @@ export class SourceSwitcherComponent {
     return youtubeExportLinks(this.activePlaylist()?.tracks ?? [])
   }
 
-  /** Opens the mixtape on YouTube, or the part menu when it needs several links. */
+  /** Desktop: opens the "Save to YouTube" dialog. Browser build: opens the
+   *  mixtape on YouTube, or the part menu when it needs several links. */
   public openInYouTube(): void {
     const links = this.exportLinks()
     this.open = false
+    const mixtapeId = this.playingMixtapeId()
+    if (this.canSaveToYouTube && mixtapeId) {
+      openYouTubeExport(mixtapeId)
+      return
+    }
     if (links.length > 1) {
       this.exportOpen = !this.exportOpen
       return
