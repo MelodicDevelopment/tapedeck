@@ -13,6 +13,7 @@ vi.mock('@tauri-apps/api/app', () => ({
   getVersion: vi.fn().mockResolvedValue('0.2.1'),
 }))
 
+import { invoke } from '@tauri-apps/api/core'
 import { resetStores } from '../test/reset-stores'
 import * as actions from './actions'
 import * as player from './player'
@@ -79,5 +80,39 @@ describe('store effects', () => {
     const source = library().sources.find((entry) => entry.url === playlist.sourceUrl)
     expect(source?.lastTrackId).toBe('trackA')
     expect(source?.lastPositionSecs).toBe(72)
+  })
+
+  it('publishes now-playing track info only when it visibly changes', async () => {
+    await actions.handleLoad(playlist.sourceUrl)
+    const metadataCalls = () =>
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === 'media_set_metadata')
+
+    vi.mocked(invoke).mockResolvedValue(undefined)
+    Reflect.set(globalThis, 'isTauri', true)
+    try {
+      // The player reports the real duration, replacing the playlist's.
+      player.reportProgress(0.5, 232.63)
+      expect(metadataCalls()).toHaveLength(1)
+      expect(metadataCalls()[0][1]).toMatchObject({ title: 'Track A', durationSecs: 232.63 })
+
+      // Progress ticks whose duration only wobbles publish nothing more.
+      player.reportProgress(1, 232.61)
+      player.reportProgress(1.5, 232.66)
+      player.reportProgress(2, 232.63)
+      expect(metadataCalls()).toHaveLength(1)
+
+      // A different track is published straight away.
+      player.selectTrack(1)
+      expect(metadataCalls().at(-1)?.[1]).toMatchObject({ title: 'Track B', durationSecs: 200 })
+
+      // And so is a real correction to the duration, exactly once.
+      const beforeCorrection = metadataCalls().length
+      player.reportProgress(0.5, 187.2)
+      expect(metadataCalls()).toHaveLength(beforeCorrection + 1)
+      expect(metadataCalls().at(-1)?.[1]).toMatchObject({ title: 'Track B', durationSecs: 187.2 })
+    } finally {
+      Reflect.set(globalThis, 'isTauri', false)
+      vi.mocked(invoke).mockReset()
+    }
   })
 })

@@ -1033,20 +1033,47 @@ function wireEffects(): void {
   }, 15000)
 }
 
+type PublishedMetadata = { title: string; artist: string; coverUrl?: string; duration: number }
+
+/** What the OS now-playing surface was last told, so unchanged track info
+ *  is not sent again. */
+let publishedMetadata: PublishedMetadata | null = null
+
 function wireMediaIntegration(): void {
   onMediaControl((event) => {
     if (hasPlayer()) player.handleMediaControl(event)
   })
 
   // Publish track info to the OS now-playing surface whenever it changes.
+  // The embedded player's reported duration is not steady from one 500ms
+  // progress tick to the next, and every publish makes the desktop shell
+  // download the artwork again and replace the OS's now-playing entry. So
+  // skip a publish that would show the listener nothing new: same text and
+  // artwork, and a duration within a second of the one already published.
   new SignalEffect(() => {
     const current = player.track()
     const duration = player.duration()
     if (!hasPlayer() || !current) return
-    updateMediaMetadata({
+    const next: PublishedMetadata = {
       title: current.title,
       artist: current.artist,
       coverUrl: current.unavailable ? undefined : thumbnailUrl(current.id),
+      duration,
+    }
+    if (
+      publishedMetadata &&
+      publishedMetadata.title === next.title &&
+      publishedMetadata.artist === next.artist &&
+      publishedMetadata.coverUrl === next.coverUrl &&
+      Math.abs(publishedMetadata.duration - next.duration) < 1
+    ) {
+      return
+    }
+    publishedMetadata = next
+    updateMediaMetadata({
+      title: next.title,
+      artist: next.artist,
+      coverUrl: next.coverUrl,
       durationSecs: duration > 0 ? duration : undefined,
     })
   }).run()
@@ -1115,6 +1142,7 @@ export function resetActionState(): void {
   syncing = false
   syncQueued = false
   suggestionSession = null
+  publishedMetadata = null
 }
 
 // Re-exported so components have one import site for playlist context.
